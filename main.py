@@ -34,7 +34,7 @@ def create_task(payload: TaskIn)-> TaskOut:
             "INSERT INTO tasks (title, done) VALUES (?,0)",
             (payload.title,),
         )
-        conn.commit
+        conn.commit()
         task_id= cursor.lastrowid
     return TaskOut(id=task_id, title=payload.title, done=False)
    
@@ -62,6 +62,35 @@ def get_task(task_id: int)->TaskOut:
     if row is None:
         raise HTTPException(status_code=404, detail="Task not found")
     return TaskOut(id=row["id"],title=row["title"],done=bool(row["done"]))
+    
+    
+class TaskUpdate(BaseModel):
+    title: str| None=None
+    done: bool| None=None
+    
+    
+@app.patch("/tasks/{task_id}", response_model=TaskOut)
+def update_task(task_id: int,payload: TaskUpdate)->TaskOut:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT id,title,done FROM tasks WHERE id=?",
+            (task_id,),
+        ).fetchone()
+         
+        if row is None:
+            raise HTTPException(status_code=404, detail="Task not found")
+        
+        new_title=payload.title if payload.title is not None else row["title"]
+        new_done= (
+            int(payload.done) if payload.done is not None else row["done"]
+        )
+        conn.execute(
+            "UPDATE tasks SET title=?,done=? WHERE id=?",
+            (new_title,new_done, task_id),
+        )
+        conn.commit()
+        return TaskOut(id=row["id"], title=new_title, done=bool(new_done))
+        
     
 
 @app.delete("/tasks/{task_id}", status_code=204)
