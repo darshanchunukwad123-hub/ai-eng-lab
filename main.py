@@ -1,52 +1,74 @@
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, status
 from pydantic import BaseModel, Field
+from db import get_conn, init_db
 
-app = FastAPI()
-
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    yield
+    
+app= FastAPI(lifespan=lifespan)
+    
 class TaskIn(BaseModel):
-    title: str = Field(min_length=1)
-    priority: int = Field(ge=1, le=5)
+    title: str
     
-class TaskOut(TaskIn):
+
+class TaskOut(BaseModel):
     id: int
+    title: str
+    done: bool
     
-tasks: list[TaskOut] = []
-next_id = 1
+
           
 @app.get("/health")
 def health():
     return {"status":"OK"}
 
-# @app.post("/task")
-# def create_task(task:TaskIn):
-#     return {"received":task.model_dump()}
 
-@app.post("/task", response_model=TaskOut, status_code=status.HTTP_201_CREATED)
-def create_task(task: TaskIn):
-    global next_id
-    created = TaskOut(id=next_id, **task.model_dump())
-    next_id += 1
-    tasks.append(created)
-    return created
+
+@app.post("/task", response_model=TaskOut, status_code=201)
+def create_task(payload: TaskIn)-> TaskOut:
+    with get_conn() as conn:
+        cursor = conn.execute(
+            "INSERT INTO tasks (title, done) VALUES (?,0)",
+            (payload.title,),
+        )
+        conn.commit
+        task_id= cursor.lastrowid
+    return TaskOut(id=task_id, title=payload.title, done=False)
+   
 
 @app.get("/tasks", response_model=list[TaskOut])
-def list_tasks():
-    return tasks
+def list_tasks()-> list[TaskOut]:
+    with get_conn() as conn:
+        rows= conn.execute(
+            "SELECT id, title, done from tasks ORDER BY id ASC"
+        ).fetchall()
+    return [
+        TaskOut(id=row["id"], title=row["title"], done=bool(row["done"]))
+        for row in rows
+    ]
 
 
 @app.get("/tasks/{task_id}", response_model=TaskOut)
-def get_task(task_id: int):
-    for task in tasks:
-        if task.id == task_id:
-            return task
-    raise HTTPException(status_code=404, detail="Task not found")
-
-
-@app.delete("/tasks/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_task(task_id: int):
-    for i, task in enumerate(tasks):
-        if task.id == task_id:
-            tasks.pop(i)
-            return
-    raise HTTPException(status_code=404, detail="Task not found")
+def get_task(task_id: int)->TaskOut:
+    with get_conn() as conn:
+        row= conn.execute(
+            "SELECT id,title, done FROM tasks WHERE id= ?",
+            (task_id,),
+        ).fetchone()
         
+    if row is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return TaskOut(id=row["id"],title=row["title"],done=bool(row["done"]))
+    
+
+@app.delete("/tasks/{task_id}", status_code=204)
+def delete_task(task_id: int)-> None:
+    with get_conn() as conn:
+        cursor= conn.execute("DELETE FROM tasks WHERE id=?",(task_id,))
+        conn.commit()
+    if cursor.rowcount==0:
+        raise HTTPException(status_code=404,detail="Task not found")
+    
